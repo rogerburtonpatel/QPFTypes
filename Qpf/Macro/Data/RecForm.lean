@@ -47,9 +47,6 @@ def extract (view : CtorView) (rec_type : Term) : List RecursionForm := do
       else .nonRec v
   else []
 
-def extractWithName (topName : Name) (view : CtorView) (rec_type : Term) : Name × List RecursionForm :=
-  (view.declName.replacePrefix topName .anonymous , extract view rec_type)
-
 def replaceRec (old new : Term) : RecursionForm → Term
   | .nonRec x => x
   | .directRec => new

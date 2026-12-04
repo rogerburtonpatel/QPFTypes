@@ -2,6 +2,7 @@ import Lake
 open Lake DSL
 
 package qpf {
+  allowNonModules := true
 }
 
 @[default_target]

@@ -107,7 +107,7 @@ open Parser in
   That is, it defines a type with exactly as many constructor as the input type, but such that
   all constructors are constants (take no arguments).
 -/
-def mkHeadT (view : InductiveView) (polymorphic : Bool := false) : CommandElabM Name := do
+def mkHeadT (view : InductiveView) : CommandElabM Name := do
   let (declName, declId, shortDeclName) ← addSuffixToDeclId view.declId "HeadT"
   withQPFTraceNode m!"defining `{declName}`" (tag := "mkHeadT") <| do
   -- If the original declId was `MyType`, we want to register the head type under `MyType.HeadT`
@@ -127,12 +127,13 @@ def mkHeadT (view : InductiveView) (polymorphic : Bool := false) : CommandElabM 
       : CtorView
     }
 
+  -- `HeadT` is universe polymorphic, so that the shape is a QPF in every universe
   let headLevel := `u_qpf
-  let type? ← if polymorphic then some <$> `(Type $(mkIdent headLevel)) else pure none
   let view := { view with
-    ctors, declId, declName, shortDeclName, modifiers, type?,
+    ctors, declId, declName, shortDeclName, modifiers,
+    type?           := some (← `(Type $(mkIdent headLevel)))
     binders         := view.binders.setArgs #[]
-    levelNames      := if polymorphic then [headLevel] else []
+    levelNames      := [headLevel]
   }
 
   withQPFTraceNode "elabInductiveViews" <|
@@ -317,7 +318,6 @@ structure MkShapeResult where
 
 open Parser in
 def mkShape (view : DataView) : TermElabM MkShapeResult := do
-  let polymorphic := !view.levelNames.isEmpty
   -- If the original declId was `MyType`, we want to register the shape type under `MyType.Shape`
   let (declName, declId, shortDeclName) ← addSuffixToDeclId view.declId "Shape"
 
@@ -356,12 +356,12 @@ def mkShape (view : DataView) : TermElabM MkShapeResult := do
 
     runTermElabM (elabInductiveView · view)
 
-    let headTName ← mkHeadT view polymorphic
+    let headTName ← mkHeadT view
     let childTName ← mkChildT view r headTName
 
     let PId := mkIdent PName
     -- let u ← Elab.Term.mkFreshBinderName
-    let PDeclId := mkNode ``Command.declId #[PId, mkNullNode
+    let PDeclId := mkNode ``Command.declId #[mkIdent (`_root_ ++ PName), mkNullNode
       -- #[ TODO: make this universe polymorphic
       --   mkAtom ".{",
       --   mkNullNode #[u],
@@ -416,7 +416,7 @@ def mkType (view : DataView) (base : Term × Term) : CommandElabM Unit :=
 
   elabCommandAndTrace
     (header := m!"elaborating qpf instance for {baseIdent} …") <|← `(
-      instance $baseQPFIdent:ident : MvQPF ($baseApplied) := $q
+      instance $baseQPFIdent:ident $view.deadBinders:bracketedBinder* : MvQPF ($baseApplied) := $q
   )
 
   elabCommandAndTrace
@@ -468,10 +468,21 @@ def elabData : CommandElab := fun stx =>
   mkConstructors view shape
 
   if let .Data := view.command then
-    try genRecursors view
-    catch e =>
-      trace[QPF] m!"Failed to generate recursors.\
-        \n\n{e.toMessageData}"
+    -- Recursors are generated on a best-effort basis: if they cannot be generated, or do not
+    -- elaborate, the type is left without them
+    let saved ← get
+    unless saved.messages.hasErrors do
+      try genRecursors view
+      catch e =>
+        trace[QPF] m!"Failed to generate recursors.\
+          \n\n{e.toMessageData}"
+      let errors := (← get).messages.toList.filter (·.severity matches .error)
+      unless errors.isEmpty do
+        modify ({ · with env := saved.env, messages := saved.messages })
+        logWarning m!"Could not generate recursors for {view.declName}, \
+          see `set_option trace.QPF true`"
+        trace[QPF] m!"The recursors do not elaborate.\
+          \n\n{MessageData.joinSep (errors.map (·.data)) "\n\n"}"
 
 
 end Data.Command

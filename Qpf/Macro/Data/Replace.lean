@@ -143,33 +143,66 @@ def Replace.run : ReplaceM m α → m (α × Replace) :=
     let r ← Replace.new
     StateT.run x r
 
-/-- Parse `Syntax` for an explicit binder into a `BinderView`.
+/-- Parse `Syntax` for an explicit or implicit binder into a `BinderView`.
     This duplicates parts of `Lean.Elab.Term.toBinderViews; this is required because the latter is private -/
 def getBinderView (ref : Syntax): m BinderView := match ref with
   | .node _ `Lean.Parser.Term.explicitBinder
     #[_, id, (.node _ `null #[_, ty]), _, _] =>
     return .mk ref id ty .default
     /- pure (ids, ty) -/
+  | .node _ `Lean.Parser.Term.implicitBinder
+    #[_, id, (.node _ `null #[_, ty]), _] =>
+    return .mk ref id ty .implicit
   | _ => Elab.throwUnsupportedSyntax
+
+/-- The arguments of a constructor type, as binders, and its resulting type -/
+partial def binderViewsOfType (type : Syntax) : m (Array BinderView × Syntax) := match type with
+  | .node _ ``Parser.Term.arrow #[arg, _, tail] => do
+    let (args, ty) ← binderViewsOfType tail
+    return (#[.mk arg (mkNullNode #[mkHole arg]) arg .default] ++ args, ty)
+  | .node _ ``Parser.Term.depArrow #[binder, _, tail] => do
+    let (args, ty) ← binderViewsOfType tail
+    return (#[← getBinderView binder] ++ args, ty)
+  | ty => return (#[], ty)
 
 /-- This function takes in a DataView with possibly explicit binders.
     It then runs a simple scheme to translate them into (non-dependent) lambdas.
+    From the first binder that a later binder depends on, the binders are packed into a single
+    argument: a dependent pair, since the shape may only have non-dependent arrows.
     Then it also tries to infer an output type to handle the case with no type.
     Finally it stiches all of this together to an output type-/
 def preProcessCtors (view : DataView) : m DataView := do
-  let ctors ← view.ctors.mapM fun ctor => do
-    let namedArgs ← ctor.binders.getArgs.mapM getBinderView
-    let flatArgs :=
-      (namedArgs.map (fun b => b.id.getArgs.map (fun _ => ⟨b.type⟩)))
-      |>.flatten.reverse
+  let live := view.liveBinders.map fun var => (if var.raw.isIdent then var.raw else var.raw[0]).getId
+  let mentions (names : Array Name) (type : Syntax) : Bool :=
+    (type.find? fun stx => stx.isIdent && names.contains stx.getId.getRoot).isSome
+  let (ctors, depBinders) ← Array.unzip <$> view.ctors.mapM fun ctor => do
+    let (typeArgs, ty) ← binderViewsOfType (ctor.type?.getD view.getExpectedType)
+    let namedArgs := (← ctor.binders.getArgs.mapM getBinderView) ++ typeArgs
+    -- One binder per bound name
+    let args := namedArgs.flatMap fun b => b.id.getArgs.map ({ b with id := · })
+    -- An anonymous argument (of an arrow) is never depended upon
+    let usedLater (b : BinderView) (i : Nat) : Bool :=
+      b.id.isIdent && (args.extract (i + 1)).any (mentions #[b.id.getId] ·.type)
+    let nPlain := (args.zipIdx.findIdx? fun (b, i) => usedLater b i).getD args.size
+    let (plain, dep) := (args.extract 0 nPlain, args.extract nPlain)
+    if let some b := plain.find? (·.bi.isImplicit) then
+      throwErrorAt b.id "No later binder depends on this implicit binder"
 
-    let ty := if let some x := ctor.type? then x else view.getExpectedType
+    let mut out_ty : Term := ⟨ty⟩
+    if let some last := dep.back? then
+      -- `Sigma` if the rest depends on the binder, or if it is dead (it may then live in a smaller
+      -- universe, which `Prod` does not support)
+      let packed ← dep.pop.zipIdx.foldrM (init := (⟨last.type⟩ : Term)) fun (b, i) packed =>
+        if usedLater b (nPlain + i) || !mentions live b.type then
+          `($(mkIdent ``Sigma) fun ($(⟨b.id⟩) : $(⟨b.type⟩)) => $packed)
+        else
+          `($(⟨b.type⟩) × $packed)
+      out_ty ← `($packed → $out_ty)
+    out_ty ← plain.foldrM (fun b acc => `($(⟨b.type⟩) → $acc)) out_ty
 
-    let out_ty ← flatArgs.foldlM (fun acc curr => `($curr → $acc)) (⟨ty⟩)
+    pure ({ ctor with binders := .missing, type? := some out_ty }, dep)
 
-    pure { ctor with binders := .missing, type? := some out_ty }
-
-  pure { view with ctors }
+  pure { view with ctors, depBinders }
 
 /--
   Extract the constructors for a "shape" functor from the original constructors.

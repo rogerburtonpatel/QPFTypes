@@ -1,4 +1,5 @@
 import Mathlib.Data.QPF.Multivariate.Basic
+import Mathlib.Data.QPF.Multivariate.Constructions.Quot
 import Mathlib.Tactic.FinCases
 
 import Qpf.Util
@@ -23,10 +24,10 @@ namespace Arrow
   instance : MvFunctor (QpfArrow' x) := by unfold QpfArrow'; infer_instance
   instance : MvQPF (QpfArrow' x) := by unfold QpfArrow'; infer_instance
 
-  abbrev Arrow (x : Type u) : CurriedTypeFun 1
+  abbrev Arrow (x : Type u) : CurriedTypeFun.{u,u} 1
     := (x → ·)
 
-  abbrev Arrow' (x : Type u) : TypeFun 1
+  abbrev Arrow' (x : Type u) : TypeFun.{u,u} 1
     := TypeFun.ofCurried (Arrow x)
 
 
@@ -66,6 +67,22 @@ namespace Arrow
     repr        := @box x
     abs_repr    := unbox_box_id
     abs_map     := by intros; rfl
+
+  /--
+    `Arrow`, for a domain `x` that lives in a smaller universe than the functor.
+    Not reducible, so that the instances of `Arrow` and `LiftArrow` do not overlap
+  -/
+  def LiftArrow.{v, w} (x : Type v) : CurriedTypeFun.{max v w, max v w} 1
+    := (x → ·)
+
+  instance : MvFunctor (TypeFun.ofCurried (LiftArrow.{v, w} x)) where
+    map f a     := fun i => f .fz (a i)
+
+  /-- The domain is `ULift`ed in the polynomial functor only -/
+  instance : MvQPF (TypeFun.ofCurried (LiftArrow.{v, w} x)) :=
+    quotientQPF (F := Arrow' (ULift.{w} x))
+      (FG_abs := fun a i => a ⟨i⟩) (FG_repr := fun a i => a i.down)
+      (fun _ => rfl) (fun _ _ => rfl)
 
 end Arrow
 
