@@ -27,7 +27,7 @@ def mkConstructorsWithNameAndType
     (nameGen : CtorView → Name) (argTy retTy : Term)
     (binders : TSyntaxArray ``Parser.Term.bracketedBinder := #[])
     : CommandElabM Unit := do
-  for ctor in view.ctors do
+  for (ctor, dep) in view.ctors.zip view.depBinders do
     withQPFTraceNode "define constructor {ctor.declName}" <| do
     trace[QPF] "type := {ctor.type?}"
     let n_args := (ctor.type?.map countConstructorArgs).getD 0
@@ -39,14 +39,25 @@ def mkConstructorsWithNameAndType
     let shapeCtor := mkIdent <| Name.replacePrefix ctor.declName view.declName shape
     trace[QPF] "shapeCtor = {shapeCtor}"
 
-    let body ← if n_args = 0 then
-        `($pointConstructor $shapeCtor)
-      else
-        `(fun $args:ident* => $pointConstructor ($shapeCtor $args:ident*))
-
-    let type ← RecursionForm.extract ctor view.getExpectedType
+    let argTypes := RecursionForm.extract ctor view.getExpectedType
       |>.map (RecursionForm.replaceRec view.getExpectedType argTy)
-      |> RecursionForm.toType retTy
+
+    let (body, type) ← if dep.isEmpty then
+        let body ← if n_args = 0 then
+            `($pointConstructor $shapeCtor)
+          else
+            `(fun $args:ident* => $pointConstructor ($shapeCtor $args:ident*))
+        pure (body, ← RecursionForm.toType retTy argTypes)
+      else
+        -- The last argument of the shape constructor is the tuple of the dependent binders
+        let args := args.pop
+        let depArgs ← dep.mapM fun _ => mkIdent <$> Elab.Term.mkFreshBinderName
+        let body ← `(@fun $args:ident* $depArgs:ident* =>
+          $pointConstructor ($shapeCtor $args:ident* ⟨$depArgs,*⟩))
+        let retTy ← dep.foldrM (init := retTy) fun b acc =>
+          let ty : Term := ⟨Replace.replaceAllStx view.getExpectedType argTy b.type⟩
+          if b.bi.isImplicit then `({$(⟨b.id⟩) : $ty} → $acc) else `(($(⟨b.id⟩) : $ty) → $acc)
+        pure (body, ← RecursionForm.toType retTy argTypes.dropLast)
 
     let modifiers : Modifiers := {
       computeKind := view.modifiers.computeKind

@@ -69,6 +69,8 @@ structure DataView where
   liveBinders     : TSyntaxArray ``Parser.Term.binderIdent
   deadBinders     : TSyntaxArray ``bracketedBinder
   deadBinderNames : Array Ident
+  /-- For each constructor, the binders that `preProcessCtors` packed into its last argument -/
+  depBinders      : Array (Array Term.BinderView) := #[]
     deriving Inhabited
 
 
